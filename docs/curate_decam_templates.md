@@ -53,6 +53,12 @@ INFO:curate_decam_templates:Tract 0 band r (6 patches): kept 4, 2 already in DEC
 INFO:curate_decam_templates:Tract 1 band g (8 patches): kept 4, 4 already in DECam/templates_prep.
 INFO:curate_decam_templates:Tract 1 band i (4 patches): kept.
 INFO:curate_decam_templates:Selected 12 of 20 datasets, 3 of 4 tract/bands.
+INFO:curate_decam_templates:Patches per band, added and total in DECam/templates_prep after staging:
+band     added   total
+g            4       8
+r            4       6
+i            4       4
+all         12      18
 ```
 
 A template for one detector can be built from patches of different releases.
@@ -68,7 +74,10 @@ Set up the LSST Science Pipelines environment, then run the script from the
 repository root.
 
 First check the selection with `--dry-run`. It logs whether each tract/band is
-kept or skipped and writes nothing to the repo:
+kept or skipped and writes nothing to the repo. It ends with a table of the
+patches per band that the release adds and the total in `DECam/templates_prep`
+after staging, over all tracts on the given skymap. A real run logs the same
+table, which is what to report for a release.
 
 ```bash
 python scripts/template_curation/curate_decam_templates.py main DECam/templates/DM-57022/release_01/run --skymap lsst_cells_v2 --dry-run
@@ -80,6 +89,11 @@ INFO:curate_decam_templates:Tract 0 band g (6 patches): skipped, already covered
 INFO:curate_decam_templates:Tract 0 band r (6 patches): kept.
 INFO:curate_decam_templates:Tract 1 band g (4 patches): kept.
 INFO:curate_decam_templates:Selected 10 of 16 datasets, 2 of 3 tract/bands.
+INFO:curate_decam_templates:Patches per band, added and total in DECam/templates_prep after staging:
+band     added   total
+g            4       4
+r            6       6
+all         10      10
 INFO:curate_decam_templates:Dry run: would tag 10 datasets into DECam/templates/DM-57022/release_01.
 ```
 

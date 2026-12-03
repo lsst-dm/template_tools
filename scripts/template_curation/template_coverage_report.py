@@ -39,14 +39,12 @@ from functools import partial
 
 from lsst.daf.butler import Butler
 
-from curate_decam_templates import check_collection, log_other_skymaps
+from curate_decam_templates import band_key, check_collection, log_other_skymaps
 
 
 _log = logging.getLogger("template_coverage_report")
 
 DATASET_TYPES = ("template_coadd", "template_coadd_decam")
-
-_BAND_ORDER = "ugrizy"
 
 _Template = namedtuple("_Template", ["tract", "band", "patch", "member", "ingest_date"])
 
@@ -75,11 +73,6 @@ def _make_parser():
         help="The collection holding the skymap definition (default: %(default)s).",
     )
     return parser
-
-
-def _band_key(band):
-    """Sort key putting the standard bands in wavelength order."""
-    return (_BAND_ORDER.index(band) if band in _BAND_ORDER else len(_BAND_ORDER), band)
 
 
 def _format_ranges(numbers):
@@ -188,7 +181,7 @@ def _make_row(tract_info, collections, templates, bands):
         row[f"n_patches_{collection}"] = len(patch_sets[collection])
     row["n_patches_multiple"] = sum(1 for count in patch_counts.values() if count > 1)
     row["members"] = ";".join(sorted({t.member for t in covering_templates}))
-    row["bands"] = "".join(sorted(bands, key=_band_key))
+    row["bands"] = "".join(sorted(bands, key=band_key))
     row["patches"] = _format_ranges(patch_counts)
     row["ra"] = round(center.getRa().asDegrees(), 4)
     row["dec"] = round(center.getDec().asDegrees(), 4)
@@ -224,7 +217,7 @@ def main():
     skymap = butler.get("skyMap", skymap=args.skymap, collections=args.skymap_collection)
 
     os.makedirs(args.output_dir, exist_ok=True)
-    for band in sorted({band for _, band in by_tract_band}, key=_band_key):
+    for band in sorted({band for _, band in by_tract_band}, key=band_key):
         tracts = sorted(tract for tract, tract_band in by_tract_band if tract_band == band)
         rows = [
             _make_row(skymap[tract], collections, by_tract_band[(tract, band)], bands_by_tract[tract])
