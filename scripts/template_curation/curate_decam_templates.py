@@ -34,6 +34,9 @@ already have a template in ``DECam/templates_prep`` are skipped. The
 templates are tagged, not copied. Only templates on the skymap given by
 ``--skymap`` are considered; templates on other skymaps are ignored.
 
+The script logs a table of the number of patches per band that the release
+adds and the total in the chain after staging.
+
 The script does not create the chain. If it does not exist yet, the script
 still creates the TAGGED collection and prints the command that creates the
 chain from it.
@@ -42,13 +45,15 @@ chain from it.
 import argparse
 import logging
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from lsst.daf.butler import Butler, CollectionType
 from lsst.daf.butler.registry import MissingCollectionError
 
 
 _log = logging.getLogger("curate_decam_templates")
+
+_BAND_ORDER = "ugrizy"
 
 
 def _make_parser():
@@ -89,6 +94,11 @@ def _make_parser():
         help="Report which tract/bands would be kept or skipped without writing to the repository.",
     )
     return parser
+
+
+def band_key(band):
+    """Sort key putting the standard bands in wavelength order."""
+    return (_BAND_ORDER.index(band) if band in _BAND_ORDER else len(_BAND_ORDER), band)
 
 
 def _get_tagged_name(input_collection):
@@ -177,7 +187,7 @@ def log_other_skymaps(butler, collection, dataset_types, skymap, log):
         )
 
 
-def get_covered(butler, collection, dataset_type, skymap, tracts, by_patch=False):
+def get_covered(butler, collection, dataset_type, skymap, tracts=None, by_patch=False):
     """Return the tract/bands or patches with datasets in a collection.
 
     Parameters
@@ -190,8 +200,8 @@ def get_covered(butler, collection, dataset_type, skymap, tracts, by_patch=False
         The dataset type to search for.
     skymap : `str`
         The skymap of the tracts.
-    tracts : `set` [`int`]
-        The tracts to search.
+    tracts : `set` [`int`], optional
+        The tracts to search. If not given, search all tracts.
     by_patch : `bool`, optional
         Whether to return patches instead of tract/bands.
 
@@ -203,19 +213,53 @@ def get_covered(butler, collection, dataset_type, skymap, tracts, by_patch=False
     """
     if dataset_type not in butler.registry.getCollectionSummary(collection).dataset_types.names:
         return set()
+    if tracts is None:
+        where, bind = "", None
+    else:
+        where, bind = "tract IN (:tracts)", {"tracts": tracts}
     refs = butler.query_datasets(
         dataset_type,
         collections=collection,
         find_first=False,
         data_id={"skymap": skymap},
-        where="tract IN (:tracts)",
-        bind={"tracts": tracts},
+        where=where,
+        bind=bind,
         limit=None,
         explain=False,
     )
     if by_patch:
-        return {(ref.dataId["tract"], ref.dataId["patch"], ref.dataId["band"]) for ref in refs}
+        return {_patch_of(ref) for ref in refs}
     return {(ref.dataId["tract"], ref.dataId["band"]) for ref in refs}
+
+
+def _patch_of(ref):
+    """Return the (tract, patch, band) of a template."""
+    return (ref.dataId["tract"], ref.dataId["patch"], ref.dataId["band"])
+
+
+def format_band_summary(added, existing):
+    """Format a table of patch counts per band.
+
+    Parameters
+    ----------
+    added : `set` [`tuple`]
+        The (tract, patch, band) triples being added.
+    existing : `set` [`tuple`]
+        The (tract, patch, band) triples already staged.
+
+    Returns
+    -------
+    table : `str`
+        One row per band with the number of patches added and the total
+        with them, then a row for all bands.
+    """
+    n_added = Counter(band for _, _, band in added)
+    n_total = Counter(band for _, _, band in added | existing)
+    lines = [f"{'band':<6}{'added':>8}{'total':>8}"]
+    for band in sorted(n_total, key=band_key):
+        lines.append(f"{band:<6}{n_added[band]:>8}{n_total[band]:>8}")
+    lines.append(f"{'all':<6}{n_added.total():>8}{n_total.total():>8}")
+    return "\n".join(lines)
 
 
 def main():
@@ -276,7 +320,8 @@ def main():
         butler, args.existing_collection, args.existing_dataset_type, skymap, tracts
     )
     if chain_exists:
-        covered_decam = get_covered(butler, args.chain, args.dataset_type, skymap, tracts, by_patch=True)
+        # All tracts, not just this release's, for the per-band totals.
+        covered_decam = get_covered(butler, args.chain, args.dataset_type, skymap, by_patch=True)
     else:
         covered_decam = set()
 
@@ -299,6 +344,11 @@ def main():
         _log.info("Tract %d band %s (%d patches): %s.", tract, band, len(band_refs), status)
     _log.info(
         "Selected %d of %d datasets, %d of %d tract/bands.", len(selected), len(refs), n_kept, len(patches)
+    )
+    _log.info(
+        "Patches per band, added and total in %s after staging:\n%s",
+        args.chain,
+        format_band_summary({_patch_of(ref) for ref in selected}, covered_decam),
     )
 
     if not selected:
