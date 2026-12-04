@@ -85,6 +85,60 @@ h1 {
   font-size: 0.75em;
   margin-top: 8px;
 }
+/* Cumulative-area history panel */
+.history-container { margin-top: 16px; padding: 12px 16px 8px; }
+.panel-title {
+  font-size: 1.1em;
+  font-weight: 600;
+  color: #DCE0E3;
+  margin-bottom: 2px;
+}
+.history-plot { position: relative; width: 100%; margin-top: 8px; }
+.history-plot svg { display: block; width: 100%; height: auto; overflow: visible; }
+.history-plot .grid line, .history-plot .axis line { stroke: #0F4542; stroke-width: 1; }
+.history-plot .axis text {
+  fill: #DCE0E3;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.history-plot .axis-title { fill: #DCE0E3; font-size: 14px; }
+.history-plot .series path { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.history-plot .series circle { stroke: #062E2C; stroke-width: 2; }
+.history-plot .end-label { fill: #DCE0E3; font-size: 13px; }
+.history-plot .crosshair { stroke: #6A6E6E; stroke-width: 1; pointer-events: none; }
+.history-plot .hit { fill: transparent; cursor: crosshair; }
+.history-tooltip {
+  position: absolute;
+  pointer-events: none;
+  background: #021A18;
+  border: 1px solid #0F4542;
+  border-radius: 4px;
+  padding: 6px 8px;
+  font-size: 0.8em;
+  color: #DCE0E3;
+  white-space: nowrap;
+  display: none;
+  z-index: 5;
+}
+.history-tooltip .tt-date { color: #6A6E6E; margin-bottom: 4px; }
+.history-tooltip .tt-row { display: flex; align-items: center; gap: 6px; }
+.history-tooltip .tt-key { width: 18px; height: 0; border-top: 2px solid; flex: none; }
+.history-tooltip .tt-key.dashed { border-top-style: dashed; }
+.history-tooltip .tt-value { font-weight: 600; color: #F5F5F5; min-width: 70px; text-align: right; font-variant-numeric: tabular-nums; }
+.history-tooltip .tt-name { color: #DCE0E3; }
+.history-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  justify-content: center;
+  margin-top: 6px;
+  font-size: 0.8em;
+  color: #DCE0E3;
+}
+.history-legend .legend-item { display: flex; align-items: center; gap: 6px; }
+.history-legend .legend-key { width: 22px; height: 0; border-top: 2px solid; }
+.history-legend .legend-key.dashed { border-top-style: dashed; }
+.history-status { color: #6A6E6E; font-size: 0.8em; text-align: center; margin: 8px 0; }
 </style>
 </head>
 <body>
@@ -99,6 +153,14 @@ h1 {
   <div id="aladin-lite-div" style="width:100%; height:700px;"></div>
 </div>
 
+<div class="plot-container history-container">
+  <div class="panel-title">Cumulative templated area</div>
+  <div class="history-plot" id="history-plot">
+    <div class="history-tooltip" id="history-tooltip"></div>
+  </div>
+  <div class="history-legend" id="history-legend"></div>
+  <p class="history-status" id="history-status"></p>
+</div>
 <p class="generated-at" id="generated-at"></p>
 
 <script type="module">
@@ -126,6 +188,7 @@ const SOURCE_STYLES = {
 };
 
 let DATA;
+let HISTORY = null;  // rows of template_area_history.csv, or null if unavailable
 let aladin;
 let activeBands = new Set();
 let activeSources = new Set();
@@ -141,13 +204,51 @@ aladin = A.aladin('#aladin-lite-div', {
   survey,
 });
 
+// The history CSV is optional: the sky plot works without it.
+const historyLoad = fetch('template_area_history.csv')
+  .then(r => { if (!r.ok) throw new Error(r.status + ' ' + r.statusText); return r.text(); })
+  .then(text => { HISTORY = parseHistoryCsv(text); })
+  .catch(e => {
+    HISTORY = null;
+    document.getElementById('history-status').textContent =
+      'Could not load template_area_history.csv (' + e + '). Run scripts/template_area_history.py to generate it.';
+  });
+
 fetch('deployed_template_data.json')
   .then(r => r.json())
-  .then(d => { DATA = d; init(); })
+  .then(d => { DATA = d; return historyLoad; })
+  .then(() => init())
   .catch(e => {
     document.getElementById('summary').textContent =
       'Could not load deployed_template_data.json. Place it alongside this HTML file. Error: ' + e;
   });
+
+// Parse the CSV written by scripts/template_area_history.py. No field
+// contains commas or quotes, so a plain split is sufficient.
+function parseHistoryCsv(text) {
+  const lines = text.trim().split(/\r?\n/);
+  if (lines.length < 2) return [];
+  const header = lines[0].split(',');
+  const col = name => header.indexOf(name);
+  const rows = [];
+  for (const line of lines.slice(1)) {
+    if (!line.trim()) continue;
+    const f = line.split(',');
+    rows.push({
+      source: f[col('source')],
+      band: f[col('band')],
+      date: new Date(f[col('date')] + 'T00:00:00Z'),
+      dateStr: f[col('date')],
+      run: f[col('run')],
+      dateSource: f[col('date_source')],
+      nPatches: Number(f[col('n_patches')]),
+      nPatchesCumulative: Number(f[col('n_patches_cumulative')]),
+      area: Number(f[col('area_sqdeg')]),
+    });
+  }
+  rows.sort((a, b) => a.date - b.date);
+  return rows;
+}
 
 function recordSource(r) {
   return r.source || DEFAULT_SOURCE;
@@ -216,11 +317,13 @@ function init() {
     sourceToggle.appendChild(btn);
   });
 
+  window.addEventListener('resize', () => drawHistory());
   redraw();
 }
 
 function redraw() {
   drawOverlays();
+  drawHistory();
 }
 
 function drawOverlays() {
@@ -262,6 +365,259 @@ function drawOverlays() {
       overlays.push(overlay);
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Cumulative templated area vs. time (step chart). Driven by the same band
+// and source toggles as the sky plot: a series is drawn only when both its
+// band and its source are active. Colors follow the band; LSSTCam is solid
+// and DECam dashed, mirroring the outline/filled distinction on the sky.
+// ---------------------------------------------------------------------------
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const SOURCE_DASH = { LSSTCam: '', DECam: '7 5' };
+const HISTORY_MARGIN = { top: 12, right: 72, bottom: 36, left: 64 };
+const HISTORY_HEIGHT = 320;
+
+function svgEl(tag, attrs = {}, parent = null) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  if (parent) parent.appendChild(el);
+  return el;
+}
+
+function fmtArea(v) {
+  return v.toLocaleString('en-US', { maximumFractionDigits: v < 10 ? 1 : 0 }) + ' deg²';
+}
+
+function fmtDate(d) {
+  return d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
+}
+
+// Right-hand end of the time axis: the data generation time if known, else now.
+function historyEndDate() {
+  if (DATA && DATA.generated_at) {
+    const m = DATA.generated_at.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/);
+    if (m) return new Date(m[1] + 'T' + m[2] + ':00Z');
+  }
+  return new Date();
+}
+
+// Clean tick values for the y axis (0, 500, 1000, ... style).
+function niceTicks(maxValue, target = 5) {
+  if (maxValue <= 0) return [0];
+  const rough = maxValue / target;
+  const mag = Math.pow(10, Math.floor(Math.log10(rough)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => rough <= s);
+  const ticks = [];
+  for (let v = 0; v <= maxValue + 1e-9; v += step) ticks.push(v);
+  return ticks;
+}
+
+// Month boundaries between two dates, thinned so labels don't collide.
+function monthTicks(start, end, plotWidth) {
+  const ticks = [];
+  const d = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1));
+  while (d <= end) {
+    ticks.push(new Date(d));
+    d.setUTCMonth(d.getUTCMonth() + 1);
+  }
+  const every = Math.max(1, Math.ceil(ticks.length / Math.max(2, Math.floor(plotWidth / 70))));
+  return ticks.filter((_, i) => i % every === 0);
+}
+
+// Series visible under the current toggles, in a stable (source, band) order.
+function visibleHistorySeries() {
+  if (!HISTORY) return [];
+  const bandOrder = ['u', 'g', 'r', 'i', 'z', 'y'];
+  const series = [];
+  for (const source of SOURCE_ORDER.concat([...activeSources].filter(s => !SOURCE_ORDER.includes(s)))) {
+    if (!activeSources.has(source)) continue;
+    for (const band of bandOrder) {
+      if (!activeBands.has(band)) continue;
+      const rows = HISTORY.filter(r => r.source === source && r.band === band);
+      if (rows.length === 0) continue;
+      series.push({ source, band, key: `${source} ${band}`, color: BAND_COLORS[band], rows });
+    }
+  }
+  return series;
+}
+
+// Cumulative area of a series as of a date (last release on or before it).
+function areaAt(series, date) {
+  let value = null;
+  for (const r of series.rows) {
+    if (r.date <= date) value = r.area;
+    else break;
+  }
+  return value;
+}
+
+function drawHistory() {
+  const container = document.getElementById('history-plot');
+  const legend = document.getElementById('history-legend');
+  const status = document.getElementById('history-status');
+  const tooltip = document.getElementById('history-tooltip');
+  container.querySelectorAll('svg').forEach(el => el.remove());
+  legend.replaceChildren();
+  tooltip.style.display = 'none';
+  if (!HISTORY) return;
+
+  const series = visibleHistorySeries();
+  if (series.length === 0) {
+    status.textContent = 'No bands/sources selected.';
+    return;
+  }
+  status.textContent = '';
+
+  const width = Math.max(320, container.clientWidth);
+  const m = HISTORY_MARGIN;
+  const plotW = width - m.left - m.right;
+  const plotH = HISTORY_HEIGHT - m.top - m.bottom;
+
+  const allRows = series.flatMap(s => s.rows);
+  const start = new Date(Math.min(...allRows.map(r => r.date)));
+  const end = historyEndDate();
+  // Pad the start by 2% of the span so the first marker is not on the axis.
+  const span = Math.max(end - start, 86400e3);
+  const x0 = new Date(start.getTime() - 0.02 * span);
+  const xScale = d => m.left + (d - x0) / (end - x0) * plotW;
+  const yMax = Math.max(...allRows.map(r => r.area));
+  const yTicks = niceTicks(yMax);
+  const yTop = Math.max(yMax, yTicks[yTicks.length - 1]) * 1.05 || 1;
+  const yScale = v => m.top + plotH - v / yTop * plotH;
+
+  const svg = svgEl('svg', {
+    viewBox: `0 0 ${width} ${HISTORY_HEIGHT}`,
+    width, height: HISTORY_HEIGHT, role: 'img',
+    'aria-label': 'Cumulative templated area versus time by source and band',
+  });
+  container.appendChild(svg);
+
+  // Grid + axes (hairline, recessive).
+  const grid = svgEl('g', { class: 'grid' }, svg);
+  for (const v of yTicks) {
+    svgEl('line', { x1: m.left, x2: m.left + plotW, y1: yScale(v), y2: yScale(v) }, grid);
+  }
+  const axis = svgEl('g', { class: 'axis' }, svg);
+  svgEl('line', { x1: m.left, x2: m.left + plotW, y1: m.top + plotH, y2: m.top + plotH }, axis);
+  for (const v of yTicks) {
+    const t = svgEl('text', { x: m.left - 8, y: yScale(v) + 4, 'text-anchor': 'end' }, axis);
+    t.textContent = v.toLocaleString('en-US');
+  }
+  // Month ticks; the year is shown on the first tick and at each January.
+  monthTicks(x0, end, plotW).forEach((d, i) => {
+    const x = xScale(d);
+    svgEl('line', { x1: x, x2: x, y1: m.top + plotH, y2: m.top + plotH + 5 }, axis);
+    const t = svgEl('text', { x, y: m.top + plotH + 18, 'text-anchor': 'middle' }, axis);
+    const withYear = i === 0 || d.getUTCMonth() === 0;
+    t.textContent = d.toLocaleDateString('en-US', withYear
+      ? { month: 'short', year: 'numeric', timeZone: 'UTC' }
+      : { month: 'short', timeZone: 'UTC' });
+  });
+  const yTitle = svgEl('text', {
+    class: 'axis-title', x: 14, y: m.top + plotH / 2,
+    transform: `rotate(-90 14 ${m.top + plotH / 2})`, 'text-anchor': 'middle',
+  }, svg);
+  yTitle.textContent = 'Templated area (deg²)';
+
+  // Step lines ("step after"): the area holds until the next release.
+  const endLabels = [];
+  for (const s of series) {
+    const g = svgEl('g', { class: 'series' }, svg);
+    let d = '';
+    let prevY = null;
+    for (const r of s.rows) {
+      const x = xScale(r.date);
+      const y = yScale(r.area);
+      d += prevY === null ? `M${x},${y}` : ` H${x} V${y}`;
+      prevY = y;
+    }
+    d += ` H${xScale(end)}`;
+    const path = svgEl('path', { d, stroke: s.color }, g);
+    if (SOURCE_DASH[s.source]) path.setAttribute('stroke-dasharray', SOURCE_DASH[s.source]);
+    for (const r of s.rows) {
+      svgEl('circle', { cx: xScale(r.date), cy: yScale(r.area), r: 4, fill: s.color }, g);
+    }
+    endLabels.push({ y: prevY, text: s.key, series: s });
+  }
+
+  // Direct end-labels only when few enough series to stay legible; the
+  // legend and tooltip carry identity otherwise.
+  if (series.length <= 4) {
+    endLabels.sort((a, b) => a.y - b.y);
+    let lastY = -Infinity;
+    for (const lbl of endLabels) {
+      if (lbl.y - lastY < 13) continue;  // would collide: legend covers it
+      const t = svgEl('text', { class: 'end-label', x: xScale(end) + 6, y: lbl.y + 4 }, svg);
+      t.textContent = lbl.text;
+      lastY = lbl.y;
+    }
+  }
+
+  // Legend: a line key in the series style, text in text tokens.
+  for (const s of series) {
+    const item = document.createElement('div');
+    item.className = 'legend-item';
+    const key = document.createElement('span');
+    key.className = 'legend-key' + (SOURCE_DASH[s.source] ? ' dashed' : '');
+    key.style.borderTopColor = s.color;
+    const name = document.createElement('span');
+    name.textContent = s.key;
+    item.append(key, name);
+    legend.appendChild(item);
+  }
+
+  // Hover layer: a crosshair snapping to the nearest release date, with one
+  // tooltip listing every visible series' area as of that date.
+  const releaseDates = [...new Set(allRows.map(r => r.date.getTime()))].sort((a, b) => a - b).map(t => new Date(t));
+  const crosshair = svgEl('line', { class: 'crosshair', y1: m.top, y2: m.top + plotH, visibility: 'hidden' }, svg);
+  const hit = svgEl('rect', { class: 'hit', x: m.left, y: m.top, width: plotW, height: plotH }, svg);
+
+  hit.addEventListener('pointermove', ev => {
+    const rect = svg.getBoundingClientRect();
+    const px = (ev.clientX - rect.left) * (width / rect.width);
+    let nearest = releaseDates[0];
+    for (const d of releaseDates) {
+      if (Math.abs(xScale(d) - px) < Math.abs(xScale(nearest) - px)) nearest = d;
+    }
+    const x = xScale(nearest);
+    crosshair.setAttribute('x1', x);
+    crosshair.setAttribute('x2', x);
+    crosshair.setAttribute('visibility', 'visible');
+
+    tooltip.replaceChildren();
+    const dateEl = document.createElement('div');
+    dateEl.className = 'tt-date';
+    dateEl.textContent = fmtDate(nearest);
+    tooltip.appendChild(dateEl);
+    for (const s of series) {
+      const v = areaAt(s, nearest);
+      const row = document.createElement('div');
+      row.className = 'tt-row';
+      const key = document.createElement('span');
+      key.className = 'tt-key' + (SOURCE_DASH[s.source] ? ' dashed' : '');
+      key.style.borderTopColor = s.color;
+      const val = document.createElement('span');
+      val.className = 'tt-value';
+      val.textContent = v === null ? '—' : fmtArea(v);
+      const name = document.createElement('span');
+      name.className = 'tt-name';
+      name.textContent = s.key;
+      row.append(key, val, name);
+      tooltip.appendChild(row);
+    }
+    tooltip.style.display = 'block';
+    const cx = x * (rect.width / width);
+    const flip = cx > rect.width * 0.6;
+    tooltip.style.left = flip ? '' : (cx + 12) + 'px';
+    tooltip.style.right = flip ? (rect.width - cx + 12) + 'px' : '';
+    tooltip.style.top = (ev.clientY - rect.top + 10) + 'px';
+  });
+  hit.addEventListener('pointerleave', () => {
+    crosshair.setAttribute('visibility', 'hidden');
+    tooltip.style.display = 'none';
+  });
 }
 
 </script>
