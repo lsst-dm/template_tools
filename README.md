@@ -11,7 +11,8 @@ Python data generator and an [Aladin Lite](https://aladin.cds.unistra.fr/AladinL
 HTML viewer:
 
 - **Deployed template coverage** (`web/template_coverage.html`) — which
-  tracts/patches have `template_coadd` datasets deployed in the Butler for alert production.
+  tracts/patches have templates deployed in the Butler for alert production,
+  from LSSTCam (`LSSTCam/templates`) and DECam (`DECam/templates`) separately.
 - **N-exposure coverage** (`web/nexp_coverage.html`) — Displays observation coverage from consdb using [decasu](https://github.com/erykoff/decasu) 
 to determine input exposure depth (nexp) and identify candidate tracts to build templates in.
 
@@ -23,9 +24,19 @@ Requires the LSST Science Pipelines environment and USDF Butler and consdb acces
 
 ```bash
 python scripts/query_embargo_templates.py          # deployed-template JSON + maps
+python scripts/template_area_history.py            # cumulative templated area vs. time (CSV)
 ./deploy/dev_sync.sh         			   # dev version
 ./deploy/sync.sh        			   # public version
 ```
+
+`template_area_history.py` writes `web/template_area_history.csv`, which
+feeds the "Cumulative templated area" panel below the sky plot. Each row is
+one (source, band, template release) with the release date and the cumulative
+sky area covered by at least one deployed patch. Release dates are the Butler
+`ingest_date` of each release run; the 2025 LSSTCam releases were re-ingested
+in November 2025 so their dates are hard-coded from the deployment
+announcements (`date_source` = `announced`). Pass `--chain-only` to use only
+runs currently in the template chains.
 
 ### Candidate Template Input Maps
 
