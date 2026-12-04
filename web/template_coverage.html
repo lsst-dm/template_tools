@@ -32,13 +32,23 @@ h1 {
   color: #DCE0E3;
 }
 .summary span { font-weight: 600; color: #F5F5F5; }
-.band-toggle {
+.summary .source-label { color: #00BABC; }
+.summary-row { margin-bottom: 4px; }
+.band-toggle, .source-toggle {
   display: flex;
   gap: 8px;
   justify-content: center;
   margin-bottom: 12px;
 }
-.band-btn {
+.toggle-group-label {
+  align-self: center;
+  color: #6A6E6E;
+  font-size: 0.8em;
+  min-width: 60px;
+  text-align: right;
+  margin-right: 4px;
+}
+.band-btn, .source-btn {
   padding: 6px 14px;
   border: 2px solid #6A6E6E;
   border-radius: 4px;
@@ -56,7 +66,8 @@ h1 {
 .band-btn.active[data-band="i"] { border-color: #2af5ff; background: #2af5ff33; }
 .band-btn.active[data-band="z"] { border-color: #a7f9c1; background: #a7f9c133; }
 .band-btn.active[data-band="y"] { border-color: #fdc900; background: #fdc90033; }
-.band-btn:hover { opacity: 0.8; }
+.source-btn.active { color: #F5F5F5; border-color: #00BABC; background: #00BABC33; }
+.band-btn:hover, .source-btn:hover { opacity: 0.8; }
 .toggle-hint {
   text-align: center;
   color: #6A6E6E;
@@ -79,13 +90,15 @@ h1 {
 <body>
 
 <h1>Alert Production Template Coverage</h1>
-<p class="subtitle">Sky positions of tracts with template coverage, by band</p>
+<p class="subtitle">Sky positions of tracts with template coverage, by template source and band</p>
 <div class="summary" id="summary"></div>
-<div class="band-toggle" id="band-toggle"></div>
-<p class="toggle-hint">Click to toggle bands</p>
+<div class="band-toggle" id="band-toggle"><span class="toggle-group-label">Band</span></div>
+<div class="source-toggle" id="source-toggle"><span class="toggle-group-label">Source</span></div>
+<p class="toggle-hint">Click to toggle bands and template sources</p>
 <div class="plot-container">
   <div id="aladin-lite-div" style="width:100%; height:700px;"></div>
 </div>
+
 <p class="generated-at" id="generated-at"></p>
 
 <script type="module">
@@ -100,10 +113,23 @@ const BAND_COLORS = {
   i: '#2af5ff', z: '#a7f9c1', y: '#fdc900'
 };
 
+// Template sources in display order. Records without a `source` key (JSON
+// written before DECam templates were added) are treated as LSSTCam.
+const DEFAULT_SOURCE = 'LSSTCam';
+const SOURCE_ORDER = ['LSSTCam', 'DECam'];
+
+// Per-source polygon style so both sources can be told apart when drawn in
+// the same band color.
+const SOURCE_STYLES = {
+  LSSTCam: { lineWidth: 2, fill: false },
+  DECam: { lineWidth: 1, fill: true, fillOpacity: 0.3 },
+};
+
 let DATA;
 let aladin;
 let activeBands = new Set();
-let overlays = {};
+let activeSources = new Set();
+let overlays = [];
 
 aladin = A.aladin('#aladin-lite-div', {
   fov: 180,
@@ -123,21 +149,44 @@ fetch('deployed_template_data.json')
       'Could not load deployed_template_data.json. Place it alongside this HTML file. Error: ' + e;
   });
 
-function init() {
-  const bands = ['u', 'g', 'r', 'i', 'z', 'y'].filter(b => b in DATA.summary);
-  bands.forEach(b => activeBands.add(b));
+function recordSource(r) {
+  return r.source || DEFAULT_SOURCE;
+}
 
-  const summaryParts = bands.map(b => {
-    const s = DATA.summary[b];
-    return `<span style="color:${BAND_COLORS[b]}">${b}</span>: ${s.n_patches} patches / ${s.n_tracts} tracts / ${s.area_sqdeg} deg²`;
+// Normalize the summary to {source: {band: stats}}. Older JSON files have
+// {band: stats} with no source level.
+function summaryBySource() {
+  const summary = DATA.summary || {};
+  const keys = Object.keys(summary);
+  const isFlat = keys.length > 0 && keys.every(k => k in BAND_COLORS);
+  if (isFlat) return { [DEFAULT_SOURCE]: summary };
+  return summary;
+}
+
+function init() {
+  const summary = summaryBySource();
+  const sources = SOURCE_ORDER.filter(s => s in summary)
+    .concat(Object.keys(summary).filter(s => !SOURCE_ORDER.includes(s)));
+  const bands = ['u', 'g', 'r', 'i', 'z', 'y'].filter(
+    b => sources.some(s => b in summary[s])
+  );
+  bands.forEach(b => activeBands.add(b));
+  sources.forEach(s => activeSources.add(s));
+
+  const summaryRows = sources.map(src => {
+    const parts = bands.filter(b => b in summary[src]).map(b => {
+      const s = summary[src][b];
+      return `<span style="color:${BAND_COLORS[b]}">${b}</span>: ${s.n_tracts} tracts / ${s.area_sqdeg} deg²`;
+    });
+    return `<div class="summary-row"><span class="source-label">${src}</span> &mdash; ${parts.join(' &nbsp;|&nbsp; ')}</div>`;
   });
-  document.getElementById('summary').innerHTML = summaryParts.join(' &nbsp;|&nbsp; ');
+  document.getElementById('summary').innerHTML = summaryRows.join('');
 
   if (DATA.generated_at) {
     document.getElementById('generated-at').textContent = 'Data generated: ' + DATA.generated_at;
   }
 
-  const toggle = document.getElementById('band-toggle');
+  const bandToggle = document.getElementById('band-toggle');
   bands.forEach(b => {
     const btn = document.createElement('button');
     btn.className = 'band-btn active';
@@ -147,38 +196,74 @@ function init() {
       btn.classList.toggle('active');
       if (activeBands.has(b)) activeBands.delete(b);
       else activeBands.add(b);
-      drawOverlays();
+      redraw();
     });
-    toggle.appendChild(btn);
+    bandToggle.appendChild(btn);
   });
 
+  const sourceToggle = document.getElementById('source-toggle');
+  sources.forEach(src => {
+    const btn = document.createElement('button');
+    btn.className = 'source-btn active';
+    btn.dataset.source = src;
+    btn.textContent = src;
+    btn.addEventListener('click', () => {
+      btn.classList.toggle('active');
+      if (activeSources.has(src)) activeSources.delete(src);
+      else activeSources.add(src);
+      redraw();
+    });
+    sourceToggle.appendChild(btn);
+  });
+
+  redraw();
+}
+
+function redraw() {
   drawOverlays();
 }
 
 function drawOverlays() {
-  for (const band of Object.keys(overlays)) {
-    aladin.removeOverlay(overlays[band]);
+  for (const overlay of overlays) {
+    aladin.removeOverlay(overlay);
   }
-  overlays = {};
+  overlays = [];
 
-  for (const band of activeBands) {
-    const recs = DATA.records.filter(r => r.band === band);
-    if (recs.length === 0) continue;
+  // One overlay per (source, band) so each can carry its own style. A tract
+  // is drawn only when both its band and its source are active.
+  for (const source of activeSources) {
+    const style = SOURCE_STYLES[source] || SOURCE_STYLES[DEFAULT_SOURCE];
+    for (const band of activeBands) {
+      const recs = DATA.records.filter(
+        r => r.band === band && recordSource(r) === source
+      );
+      if (recs.length === 0) continue;
 
-    const overlay = A.graphicOverlay({
-      color: BAND_COLORS[band],
-      lineWidth: 2,
-    });
-    aladin.addOverlay(overlay);
+      const color = BAND_COLORS[band];
+      const overlay = A.graphicOverlay({
+        name: `${source}_${band}`,
+        color,
+        lineWidth: style.lineWidth,
+      });
+      aladin.addOverlay(overlay);
 
-    for (const r of recs) {
-      const coords = r.corners.map(pt => [pt.ra, pt.dec]);
-      overlay.add(A.polygon(coords));
+      const polygons = recs.map(r => {
+        const coords = r.corners.map(pt => [pt.ra, pt.dec]);
+        return A.polygon(coords, {
+          color,
+          lineWidth: style.lineWidth,
+          fill: style.fill,
+          fillColor: color,
+          opacity: style.fill ? style.fillOpacity : 1.0,
+        });
+      });
+      overlay.addFootprints(polygons);
+
+      overlays.push(overlay);
     }
-
-    overlays[band] = overlay;
   }
 }
+
 </script>
 </body>
 </html>
