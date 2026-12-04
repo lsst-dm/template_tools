@@ -87,6 +87,29 @@ def test_load_deployed_fractions_returns_fraction_per_tract_in_band(tmp_path):
     assert fractions == {1: pytest.approx(1.0), 2: pytest.approx(0.25)}
 
 
+def test_load_deployed_fractions_filters_on_source(tmp_path):
+    path = tmp_path / "deployed.json"
+    _write_deployed_json(
+        path,
+        [
+            {"source": "LSSTCam", "band": "g", "tract": 1, "n_patches": 50,
+             "n_patches_total": 100, "corners": []},
+            {"source": "DECam", "band": "g", "tract": 1, "n_patches": 100,
+             "n_patches_total": 100, "corners": []},
+            {"source": "DECam", "band": "g", "tract": 2, "n_patches": 100,
+             "n_patches_total": 100, "corners": []},
+            # Pre-DECam record with no source key counts as LSSTCam.
+            {"band": "g", "tract": 3, "n_patches": 10, "n_patches_total": 100, "corners": []},
+        ],
+    )
+
+    lsst = svt.load_deployed_fractions(path, band="g")
+    decam = svt.load_deployed_fractions(path, band="g", source="DECam")
+
+    assert lsst == {1: pytest.approx(0.5), 3: pytest.approx(0.1)}
+    assert decam == {1: pytest.approx(1.0), 2: pytest.approx(1.0)}
+
+
 def test_load_deployed_fractions_requires_patch_counts(tmp_path):
     path = tmp_path / "deployed.json"
     _write_deployed_json(path, [{"band": "g", "tract": 1, "corners": []}])

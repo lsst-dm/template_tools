@@ -69,7 +69,7 @@ def select_tracts(df, band, threshold, min_frac):
     return df.loc[mask].sort_values("tract").reset_index(drop=True)
 
 
-def load_deployed_fractions(path, band):
+def load_deployed_fractions(path, band, source="LSSTCam"):
     """Return the fraction of each tract's patches with a deployed template.
 
     Parameters
@@ -79,18 +79,23 @@ def load_deployed_fractions(path, band):
         ``query_embargo_templates.py``.
     band : `str`
         Band to read.
+    source : `str`, optional
+        Template source to read (``LSSTCam`` or ``DECam``). Records without
+        a ``source`` key, from JSON written before DECam templates were
+        added, are treated as ``LSSTCam``.
 
     Returns
     -------
     fractions : `dict` [`int`, `float`]
         Mapping from tract to ``n_patches/n_patches_total`` for tracts in
-        ``band`` that have at least one deployed template patch.
+        ``band`` from ``source`` that have at least one deployed template
+        patch.
     """
     with open(path) as f:
         records = json.load(f)["records"]
     fractions = {}
     for record in records:
-        if record["band"] != band:
+        if record["band"] != band or record.get("source", "LSSTCam") != source:
             continue
         if "n_patches" not in record or "n_patches_total" not in record:
             raise ValueError(
@@ -234,6 +239,14 @@ def main():
         help="deployed_template_data.json from query_embargo_templates.py",
     )
     parser.add_argument(
+        "--deployed-source",
+        default="LSSTCam",
+        help=(
+            "Template source in the deployed JSON to use for the exclusion cut "
+            "(default LSSTCam; DECam templates do not count as deployed)"
+        ),
+    )
+    parser.add_argument(
         "--max-deployed-frac",
         type=float,
         default=1.0,
@@ -276,12 +289,15 @@ def main():
         f"frac_ge_{args.threshold} >= {args.min_frac}"
     )
     if not args.no_exclude_deployed:
-        deployed = load_deployed_fractions(args.deployed_templates, args.band)
+        deployed = load_deployed_fractions(
+            args.deployed_templates, args.band, args.deployed_source
+        )
         n_before = len(selected)
         selected = exclude_deployed(selected, deployed, args.max_deployed_frac)
         print(
-            f"{n_before - len(selected)} tracts excluded with deployed template "
-            f"fraction >= {args.max_deployed_frac:g}; {len(selected)} remain"
+            f"{n_before - len(selected)} tracts excluded with deployed "
+            f"{args.deployed_source} template fraction >= {args.max_deployed_frac:g}; "
+            f"{len(selected)} remain"
         )
     else:
         selected = selected.assign(deployed_frac=np.nan)
