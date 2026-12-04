@@ -643,7 +643,12 @@ function drawDeployed() {
 
   if (!DEPLOYED) return;
 
-  const recs = DEPLOYED.records.filter(r => r.band === activeBand);
+  // Only LSSTCam templates count as deployed here: DECam-templated tracts
+  // still need LSSTCam templates built. Records without a `source` key
+  // predate DECam templates and are LSSTCam.
+  const recs = DEPLOYED.records.filter(
+    r => r.band === activeBand && (r.source || 'LSSTCam') === 'LSSTCam'
+  );
   const footprints = recs.map(r => {
     const coords = r.corners.map(pt => [pt.ra, pt.dec]);
     return A.polygon(coords, { color: '#ffffff', fill: true, fillColor: '#ffffff', opacity: 0.6, lineWidth: 1 });

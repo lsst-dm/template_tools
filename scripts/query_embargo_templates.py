@@ -1,8 +1,12 @@
 """
-Query the embargo Butler for deployed template_coadd datasets in
-LSSTCam/templates and produce a JSON data file with tract corner
-coordinates for the embargo templates dashboard, plus per-band
-HEALPix fractional coverage maps.
+Query the embargo Butler for deployed templates and produce a JSON data
+file with tract corner coordinates for the template coverage dashboard,
+plus per-source, per-band HEALPix fractional coverage maps.
+
+Two template sources are queried and kept separate: LSSTCam templates
+(``template_coadd`` in ``LSSTCam/templates``) and DECam-based templates
+(``template_coadd_decam`` in ``DECam/templates``). Every JSON record
+carries a ``source`` key and the summary is keyed by source, then band.
 """
 
 import argparse
@@ -31,6 +35,13 @@ OUTPUT_DIR = REPO_ROOT / "output"
 
 STERADIANS_TO_SQDEG = (180.0 / math.pi) ** 2
 
+# Template sources, in display order. Each maps to the Butler collection
+# and dataset type holding its deployed templates.
+TEMPLATE_SOURCES = {
+    "LSSTCam": {"collection": "LSSTCam/templates", "dataset_type": "template_coadd"},
+    "DECam": {"collection": "DECam/templates", "dataset_type": "template_coadd_decam"},
+}
+
 
 def spherical_polygon_area(vertices):
     """Compute area of a convex spherical polygon in steradians.
@@ -55,17 +66,38 @@ def spherical_polygon_area(vertices):
     return abs(area)
 
 
-def query_template_patches(repo="embargo", collection="LSSTCam/templates"):
-    """Query Butler for all template_coadd data IDs."""
-    butler = dafButler.Butler(repo)
+def query_template_patches(butler, collection, dataset_type):
+    """Query Butler for all template data IDs from one source.
 
+    Parameters
+    ----------
+    butler : `lsst.daf.butler.Butler`
+        Butler to query.
+    collection : `str`
+        Collection holding the deployed templates.
+    dataset_type : `str`
+        Dataset type of the templates, e.g. ``template_coadd``.
+
+    Returns
+    -------
+    patches_by_band : `dict` [`str`, `list` [`dict`]]
+        Per-band lists of ``{"tract": int, "patch": int}`` data IDs. Empty
+        if the collection does not exist.
+    """
     patches_by_band = defaultdict(list)
+    try:
+        butler.collections.query_info(collection)
+    except dafButler.MissingCollectionError:
+        print(f"  WARNING: collection {collection} not found; skipping")
+        return patches_by_band
+
     for band in common.BANDS:
         refs = butler.query_datasets(
-            "template_coadd",
+            dataset_type,
             collections=collection,
             where=f"band='{band}'",
-            limit=None
+            limit=None,
+            explain=False,
         )
         for ref in refs:
             data_id = ref.dataId
@@ -77,7 +109,7 @@ def query_template_patches(repo="embargo", collection="LSSTCam/templates"):
     return patches_by_band
 
 
-def get_tract_corners(skymap, patches_by_band):
+def get_tract_corners(skymap, patches_by_band, source):
     """Compute RA, Dec corners and patch counts for each tract with coverage.
 
     Parameters
@@ -87,12 +119,14 @@ def get_tract_corners(skymap, patches_by_band):
     patches_by_band : `dict` [`str`, `list` [`dict`]]
         Per-band lists of ``{"tract": int, "patch": int}`` data IDs, as
         returned by `query_template_patches`.
+    source : `str`
+        Template source name (a key of `TEMPLATE_SOURCES`).
 
     Returns
     -------
     records : `list` [`dict`]
-        One record per (band, tract) with ``band``, ``tract``, ``corners``,
-        ``n_patches`` (patches with a deployed template) and
+        One record per (band, tract) with ``source``, ``band``, ``tract``,
+        ``corners``, ``n_patches`` (patches with a deployed template) and
         ``n_patches_total`` (patches in the tract), sorted by tract within
         each band.
     """
@@ -107,6 +141,7 @@ def get_tract_corners(skymap, patches_by_band):
                 for ra, dec in common.tract_corners(tract_info, ndigits=None)
             ]
             records.append({
+                "source": source,
                 "band": band,
                 "tract": tract_id,
                 "corners": corners,
@@ -185,7 +220,7 @@ def build_healpix_coverage(patch_polygons_by_band, nside=64):
     return coverage_maps
 
 
-def write_healpix_fits(coverage_map, nside, band, filename):
+def write_healpix_fits(coverage_map, nside, band, filename, source=None):
     """Write a HEALPix coverage map to a standard FITS binary table."""
     col = fits.Column(name="COVERAGE", format="E", array=coverage_map)
     hdu = fits.BinTableHDU.from_columns([col])
@@ -194,6 +229,8 @@ def write_healpix_fits(coverage_map, nside, band, filename):
     hdu.header["NSIDE"] = nside
     hdu.header["COORDSYS"] = "C"
     hdu.header["BAND"] = band
+    if source:
+        hdu.header["SOURCE"] = source
     hdu.writeto(filename, overwrite=True)
 
 
@@ -233,9 +270,10 @@ def _overplot_plane(lon_array, lat_array, coord_from, color, label):
                 fontsize=7, color=color, ha="left", va="bottom")
 
 
-def write_healpix_png(coverage_map, nside, band, filename):
+def write_healpix_png(coverage_map, nside, band, filename, source=None):
     """Render a HEALPix coverage map as a Mollweide projection PNG."""
     cmap = make_band_cmap(band)
+    label = f"{source} Template Coverage" if source else "Template Coverage"
     hp.mollview(
         coverage_map,
         nest=True,
@@ -243,7 +281,7 @@ def write_healpix_png(coverage_map, nside, band, filename):
         cmap=cmap,
         min=0,
         max=1,
-        title=f"Template Coverage — {band} band (NSIDE={nside})",
+        title=f"{label} — {band} band (NSIDE={nside})",
         unit="Fractional coverage",
         bgcolor="white",
     )
@@ -280,30 +318,46 @@ def main():
         "--nside", type=int, default=64,
         help="HEALPix NSIDE for coverage maps (default: 64)",
     )
+    parser.add_argument(
+        "--repo", default="embargo",
+        help="Butler repo holding the deployed templates (default: embargo)",
+    )
     args = parser.parse_args()
 
-    print("Querying embargo Butler for template_coadd datasets...")
-    patches_by_band = query_template_patches()
+    butler = dafButler.Butler(args.repo)
 
-    total = sum(len(v) for v in patches_by_band.values())
-    print(f"Found {total} patches across {len(patches_by_band)} bands")
+    patches_by_source = {}
+    tracts_by_source = {}
+    for source, spec in TEMPLATE_SOURCES.items():
+        print(f"Querying {args.repo} Butler for {spec['dataset_type']} in {spec['collection']}...")
+        patches_by_band = query_template_patches(butler, spec["collection"], spec["dataset_type"])
+        patches_by_source[source] = patches_by_band
 
-    tracts_by_band = {}
-    for band in sorted(patches_by_band.keys()):
-        tracts = set(p["tract"] for p in patches_by_band[band])
-        tracts_by_band[band] = tracts
-        print(f"  {band}: {len(patches_by_band[band])} patches in {len(tracts)} tracts")
+        total = sum(len(v) for v in patches_by_band.values())
+        print(f"  {source}: found {total} patches across {len(patches_by_band)} bands")
+
+        tracts_by_band = {}
+        for band in sorted(patches_by_band.keys()):
+            tracts = set(p["tract"] for p in patches_by_band[band])
+            tracts_by_band[band] = tracts
+            print(f"    {band}: {len(patches_by_band[band])} patches in {len(tracts)} tracts")
+        tracts_by_source[source] = tracts_by_band
 
     print("Loading skymap...")
-    skymap = common.load_skymap("embargo")
+    skymap = common.load_skymap(args.repo)
 
     print("Computing tract corners...")
-    records = get_tract_corners(skymap, patches_by_band)
-
-    summary = build_summary(skymap, patches_by_band, tracts_by_band)
+    records = []
+    summary = {}
+    for source in TEMPLATE_SOURCES:
+        records.extend(get_tract_corners(skymap, patches_by_source[source], source))
+        summary[source] = build_summary(
+            skymap, patches_by_source[source], tracts_by_source[source]
+        )
 
     output = {
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "sources": list(TEMPLATE_SOURCES),
         "summary": summary,
         "records": records,
     }
@@ -315,21 +369,22 @@ def main():
     with open(outfile, "w") as f:
         json.dump(output, f)
 
-    n_tracts = sum(len(t) for t in tracts_by_band.values())
-    print(f"Wrote {n_tracts} tract records to {outfile}")
+    print(f"Wrote {len(records)} tract records to {outfile}")
 
     print(f"Computing HEALPix coverage maps (NSIDE={args.nside})...")
-    patch_polygons = get_patch_polygons(skymap, patches_by_band)
-    coverage_maps = build_healpix_coverage(patch_polygons, nside=args.nside)
+    for source in TEMPLATE_SOURCES:
+        patch_polygons = get_patch_polygons(skymap, patches_by_source[source])
+        coverage_maps = build_healpix_coverage(patch_polygons, nside=args.nside)
 
-    for band, cov_map in coverage_maps.items():
-        fits_fname = OUTPUT_DIR / f"template_coverage_healpix_{band}_nside{args.nside}.fits"
-        png_fname = OUTPUT_DIR / f"template_coverage_healpix_{band}_nside{args.nside}.png"
-        write_healpix_fits(cov_map, args.nside, band, str(fits_fname))
-        write_healpix_png(cov_map, args.nside, band, str(png_fname))
-        n_covered = np.count_nonzero(cov_map)
-        area = n_covered * hpg.nside_to_pixel_area(args.nside, degrees=True)
-        print(f"  {band}: {fits_fname}, {png_fname} ({n_covered} pixels, ~{area:.1f} deg²)")
+        for band, cov_map in coverage_maps.items():
+            stem = f"template_coverage_healpix_{source}_{band}_nside{args.nside}"
+            fits_fname = OUTPUT_DIR / f"{stem}.fits"
+            png_fname = OUTPUT_DIR / f"{stem}.png"
+            write_healpix_fits(cov_map, args.nside, band, str(fits_fname), source=source)
+            write_healpix_png(cov_map, args.nside, band, str(png_fname), source=source)
+            n_covered = np.count_nonzero(cov_map)
+            area = n_covered * hpg.nside_to_pixel_area(args.nside, degrees=True)
+            print(f"  {source} {band}: {fits_fname}, {png_fname} ({n_covered} pixels, ~{area:.1f} deg²)")
 
     print("Done.")
 

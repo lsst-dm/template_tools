@@ -10,23 +10,47 @@ backed by a Python data generator and an Aladin Lite HTML viewer:
 
 ### 1. Deployed template coverage (`web/template_coverage.html`)
 
-Shows which tracts/patches have `template_coadd` datasets actually deployed in
-the Butler.
+Shows which tracts/patches have templates actually deployed in the Butler,
+from two sources that are kept separate throughout: LSSTCam templates
+(`template_coadd` in `LSSTCam/templates`) and DECam-based templates
+(`template_coadd_decam` in `DECam/templates`). The sources are defined in
+`TEMPLATE_SOURCES` in `scripts/query_embargo_templates.py`.
 
 - **`scripts/query_embargo_templates.py`** — Queries the `embargo` Butler for
-  `template_coadd` datasets in `LSSTCam/templates`. It produces three kinds of
-  output in one run:
-  1. `web/deployed_template_data.json` — per-(band, tract) records with corner
-     coords, `n_patches` (patches with a deployed template) and
-     `n_patches_total` (patches in the tract), plus per-band summary stats
-     (patch/tract counts, area in deg² via spherical excess).
-  2. `output/template_coverage_healpix_{band}_nside{N}.fits` — per-band
-     fractional HEALPix coverage maps (NESTED), computed by sub-sampling patch
-     polygons at 4× the target NSIDE.
-  3. `output/template_coverage_healpix_{band}_nside{N}.png` — Mollweide renders
-     of the same maps with galactic/ecliptic plane overlays.
+  both sources. It produces three kinds of output in one run:
+  1. `web/deployed_template_data.json` — per-(source, band, tract) records
+     with `source` (`LSSTCam` or `DECam`), corner coords, `n_patches`
+     (patches with a deployed template) and `n_patches_total` (patches in the
+     tract). `summary` is keyed by source, then band (patch/tract counts,
+     area in deg² via spherical excess), and `sources` lists the sources in
+     display order.
+  2. `output/template_coverage_healpix_{source}_{band}_nside{N}.fits` —
+     per-source, per-band fractional HEALPix coverage maps (NESTED), computed
+     by sub-sampling patch polygons at 4× the target NSIDE.
+  3. `output/template_coverage_healpix_{source}_{band}_nside{N}.png` —
+     Mollweide renders of the same maps with galactic/ecliptic plane overlays.
 - **`web/template_coverage.html`** — loads `deployed_template_data.json`,
-  renders tract polygons on Aladin Lite with per-band toggles.
+  renders tract polygons on Aladin Lite with two toggle rows: bands and
+  template sources. A tract is drawn only when both its band and its source
+  are on. Both sources use the band color; LSSTCam tracts are outlines and
+  DECam tracts are filled polygons. Records without a `source` key (older
+  JSON) are treated as LSSTCam. Below the sky plot, a second panel plots
+  cumulative templated area vs. time from `web/template_area_history.csv`
+  (one SVG step line per (source, band); LSSTCam solid, DECam dashed) and is
+  driven by the same band/source toggles. It has a crosshair tooltip; if
+  the CSV is missing the sky plot still works.
+- **`scripts/template_area_history.py`** — reconstructs when each template
+  release was deployed and writes `web/template_area_history.csv`, one row
+  per (source, band, release run) with `date`, `date_source`, `n_patches`
+  (new in that release), `n_patches_cumulative` and `area_sqdeg` (cumulative
+  union of all patches deployed so far, from HEALPix sub-sampling of patch
+  polygons at `--nside`, default 1024). Each release is one RUN collection in
+  the chain and all its datasets share one `ingest_date`, so that is the
+  release date. Seven 2025 LSSTCam runs (`.../run/DM-53107`, skymap
+  `lsst_cells_v1`) were re-ingested on 2025-11-14 and later dropped from the
+  chain; they are included by default (`--chain-only` excludes them) with
+  dates from `RUN_DATE_OVERRIDES` (`date_source` = `announced`). Area is
+  cumulative "ever deployed": the chain keeps no record of removals.
 
 ### 2. N-exposure coverage (`web/nexp_coverage.html`)
 
@@ -41,6 +65,8 @@ template."
 - **`web/nexp_coverage.html`** — loads `nexp_dashboard_data.json` plus
   (optionally) `deployed_template_data.json` as a white overlay, so you can
   compare *input depth* against *already-deployed templates* on the same map.
+  Only LSSTCam records are drawn in that overlay; DECam-templated tracts still
+  need LSSTCam templates.
   Has band + nexp-threshold + min-coverage-fraction controls.
 - **`scripts/healpix_to_tracts.py`** — same tract-fraction computation as the
   dashboard generator but exports a flat `output/tract_nexp_fractions.csv`
@@ -71,9 +97,11 @@ integrated on a 5-minute grid (`--step-minutes`); `--min-altitude` changes the
 altitude cut. Tract centers come from `skymap[tract].getCtrCoord()`.
 
 The deployed-template cut uses `n_patches/n_patches_total` from the JSON
-records: tracts at or above `--max-deployed-frac` (default 1.0, i.e. fully
-covered) are excluded, `--no-exclude-deployed` disables the cut, and
-`--deployed-templates` points at a different JSON. The output CSV carries the
+records of one template source (`--deployed-source`, default `LSSTCam`, so
+DECam templates do not count as deployed): tracts at or above
+`--max-deployed-frac` (default 1.0, i.e. fully covered) are excluded,
+`--no-exclude-deployed` disables the cut, and `--deployed-templates` points
+at a different JSON. The output CSV carries the
 `deployed_frac` for each tract that survives. JSON files written before the
 patch counts were added must be regenerated with
 `query_embargo_templates.py` or the script raises an error.
@@ -117,6 +145,17 @@ python scripts/query_embargo_templates.py --nside 128
 
 Writes `web/deployed_template_data.json` and FITS/PNG maps into `output/`.
 
+### Regenerate the templated-area history
+
+```bash
+python scripts/template_area_history.py               # -> web/template_area_history.csv
+python scripts/template_area_history.py --chain-only  # current chain members only
+```
+
+Loads whichever skymaps the releases reference (`lsst_cells_v1` and `v2`)
+from the same repo. Run it alongside `query_embargo_templates.py` so the two
+files shipped by `deploy/sync.sh` agree.
+
 ### Regenerate nexp dashboard data
 
 Requires the pipelines env (uses `/repo/main` for the skymap) plus the `.hsp`
@@ -150,12 +189,15 @@ keep both code paths in `loadAladin()` when adding a new source.
 ### Deploy
 
 Each dashboard has its own production + dev sync script. They push the HTML,
-`aladin_config.js`, and the JSON each dashboard fetches, then make the files
-world-readable. All four scripts `cd` to the repo root and source files from
-`web/`.
+`aladin_config.js`, and the data files each dashboard fetches, then make the
+files world-readable. The template-coverage scripts also install
+`template_coverage.html` as `index.html` so the bare directory URL serves the
+current dashboard. All four scripts `cd` to the repo root and source files
+from `web/`.
 
 ```bash
-# Deployed-template dashboard (web/template_coverage.html + web/deployed_template_data.json)
+# Deployed-template dashboard (web/template_coverage.html + web/deployed_template_data.json
+#                              + web/template_area_history.csv)
 ./deploy/sync.sh             # -> ~/public_html/template_coverage/ (production)
 ./deploy/dev_sync.sh         # -> ~/public_html/dev_template_coverage/ (dev/testing)
 
