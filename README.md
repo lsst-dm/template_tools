@@ -67,6 +67,10 @@ python scripts/healpix_to_tracts.py                # -> output/tract_nexp_fracti
 
 Select tracts to coadd:
 
+```bash
+python scripts/select_visible_tracts.py band threshold min_frac date min_hours
+```
+
 Generate the expected input visit list:
 
 ```bash
