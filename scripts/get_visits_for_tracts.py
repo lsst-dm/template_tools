@@ -36,11 +36,13 @@ def get_visits_for_tracts(tracts, band, endpoints):
     butler_visits = sorted({data_id['visit'] for data_id in data_ids})
     print(f'{len(butler_visits)} visits in the Butler in band {band} for {len(tracts)} tracts')
 
-    # get consdb values for these visits, filtered by our selection criteria
-    consdb_visits = select_from_consdb(butler_visits, endpoints)
-    print(f'{len(consdb_visits)} pass consdb cuts')
+    # get the consdb visits in this band and date range that pass our
+    # selection criteria, then intersect with the Butler visits
+    consdb_visits = select_from_consdb(butler_visits, band, endpoints)
+    print(f'{len(consdb_visits)} consdb visits in band {band} pass cuts over the date range')
 
     filtered_visits = np.intersect1d(butler_visits, consdb_visits)
+    print(f'{len(filtered_visits)} Butler visits pass consdb cuts')
     if len(filtered_visits) == 0:
         return []
 
@@ -60,19 +62,46 @@ def get_visits_for_tracts(tracts, band, endpoints):
 
     return [int(v) for v in good_visit_ids]
 
-def select_from_consdb(visits, endpoints):
+def visit_id_day_obs_range(visits):
+    """Return ``(day_obs_min, day_obs_max)`` as ``YYYYMMDD`` ints for visits.
 
-    decasu_where = get_consdb_where()
+    LSSTCam visit IDs are ``YYYYMMDDNNNNN``, so the day_obs is the first
+    eight digits.
+    """
+    day_obs = [int(str(v)[:8]) for v in visits]
+    return min(day_obs), max(day_obs)
 
-    visit_list = f"{visits}".replace("[","(").replace("]",")")
 
-    query =  f"""select DISTINCT(v.visit_id) from cdb_lsstcam.visit1 as v
+def build_consdb_query(band, day_obs_min, day_obs_max, where):
+    """Build the consdb TAP query for good visits in a band and date range.
+
+    The query deliberately does not embed the list of visit IDs. The consdb
+    TAP service echoes the query text into the result VOTable as an
+    ``INFO`` attribute, and a very long query (tens of thousands of IDs in an
+    ``IN`` list) produces a single XML token that astropy's VOTable parser
+    cannot handle (``RuntimeError: XML queue overflow``). Callers intersect
+    the result with their visit list instead.
+    """
+    return f"""select DISTINCT(v.visit_id) from cdb_lsstcam.visit1 as v
                  left join cdb_lsstcam.ccdvisit1 as cv
                     on cv.visit_id = v.visit_id
                  left join cdb_lsstcam.ccdvisit1_quicklook as cvq
                     on cvq.ccdvisit_id = cv.ccdvisit_id
-                WHERE {decasu_where} and v.visit_id in {visit_list}
+                WHERE {where}
+                  and v.band = '{band}'
+                  and v.day_obs >= {day_obs_min}
+                  and v.day_obs <= {day_obs_max}
                 """
+
+
+def select_from_consdb(visits, band, endpoints):
+    """Return consdb visit IDs in ``band`` spanning the dates of ``visits``
+    that pass the decasu selection. The result is a superset to intersect
+    with ``visits``; see `build_consdb_query` for why.
+    """
+    decasu_where = get_consdb_where()
+    day_obs_min, day_obs_max = visit_id_day_obs_range(visits)
+    query = build_consdb_query(band, day_obs_min, day_obs_max, decasu_where)
     return endpoints['consdb_tap'].query(query)['visit_id'].to_list()
 
 def get_consdb_where():
