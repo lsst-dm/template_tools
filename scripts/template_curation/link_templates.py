@@ -144,13 +144,22 @@ def main():
         # Resolve shared/templates -> templates so the link lands on the same
         # device as real_path; os.link across devices would fail.
         real_new_path = os.path.realpath(new_path)
-        if not are_hard_links(real_path, real_new_path):
+        if are_hard_links(real_path, real_new_path):
+            pass
+        elif os.path.lexists(real_new_path):
+            logging.error(
+                f"File exists but is not a hard link to source, skipping: {real_new_path}"
+            )
+            n_skipped += 1
+            continue
+        else:
             logging.info(f"Making a hard link: {real_path} --> {real_new_path}")
             if not args.dry_run:
                 os.makedirs(os.path.dirname(real_new_path), exist_ok=True)
                 try:
                     os.link(real_path, real_new_path)
                 except FileExistsError:
+                    # in case of race between the check and the link.
                     logging.error(
                         f"File exists but is not a hard link to source, skipping: {real_new_path}"
                     )
