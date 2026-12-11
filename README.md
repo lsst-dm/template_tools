@@ -99,6 +99,21 @@ python scripts/template_curation/prune_decam_templates.py main --skymap lsst_cel
 
 See [docs/curate_decam_templates.md](docs/curate_decam_templates.md) for details.
 
+## Link templates into embargo
+
+`scripts/template_curation/link_templates.py` implements the
+[RFC-1137](https://rubinobs.atlassian.net/browse/RFC-1137) storage plan,
+keeping template files on Weka rather than embargo storage: it hard-links
+`template_coadd` files from a `main` RUN or TAGGED collection into a curate folder
+and direct-ingests them into `embargo` under the same collection name.
+
+```bash
+python scripts/template_curation/link_templates.py embargo LSSTCam/templates/DM-nnnnn/release_0n --dry-run
+python scripts/template_curation/link_templates.py embargo LSSTCam/templates/DM-nnnnn/release_0n
+```
+
+See [docs/link_templates.md](docs/link_templates.md) for the full procedure.
+
 ## Template coverage reports
 
 `scripts/template_curation/template_coverage_report.py` writes `template_coverage_report_<band>.csv`
