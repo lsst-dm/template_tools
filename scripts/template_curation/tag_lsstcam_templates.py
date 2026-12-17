@@ -41,8 +41,12 @@ script exits without writing anything if the band in the input collection
 name differs, or if the input collection holds templates of that dataset
 type and skymap in any other band.
 
-The script does not add the TAGGED collection to a chain; it prints the
-command that prepends it to ``LSSTCam/templates_prep``.
+The script also lists each tract to be tagged that already has a template of
+that dataset type, band and skymap in any collection in
+``LSSTCam/templates_prep``, with the collections that hold it. It then exits
+without writing anything, or, with ``--drop-conflicting-tracts``, leaves
+those tracts out of the TAGGED collection. The script does not add the
+TAGGED collection to the chain; it prints the command that prepends it.
 """
 
 import argparse
@@ -87,7 +91,13 @@ def _make_parser():
     parser.add_argument(
         "--chain",
         default="LSSTCam/templates_prep",
-        help="The CHAINED collection named in the printed command (default: %(default)s).",
+        help="The CHAINED collection of deployed templates to check against and to name in the "
+        "printed command (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--drop-conflicting-tracts",
+        action="store_true",
+        help="Leave out tracts that already have templates in the chain, instead of exiting.",
     )
     parser.add_argument(
         "--dry-run",
@@ -257,6 +267,49 @@ def select_templates(refs, band, tracts):
     return selected, tracts - found, found - tracts
 
 
+def find_existing(butler, chain, dataset_type, skymap, band, tracts):
+    """Find the tracts that already have templates in a chain.
+
+    Parameters
+    ----------
+    butler : `lsst.daf.butler.Butler`
+        The butler to query.
+    chain : `str`
+        The CHAINED collection to search. Nested chains are searched too.
+    dataset_type : `str`
+        The dataset type of the templates.
+    skymap : `str`
+        The skymap of the tracts.
+    band : `str`
+        The band of the templates.
+    tracts : `set` [`int`]
+        The tracts to look for.
+
+    Returns
+    -------
+    existing : `dict` [`int`, `list` [`str`]]
+        The tracts with at least one template in the chain, each mapped to
+        the collections in the chain that hold them.
+    """
+    existing = {}
+    for member in butler.collections.query(chain, flatten_chains=True):
+        if dataset_type not in butler.registry.getCollectionSummary(member).dataset_types.names:
+            continue
+        refs = butler.query_datasets(
+            dataset_type,
+            collections=member,
+            find_first=False,
+            data_id={"skymap": skymap, "band": band},
+            where="tract IN (:tracts)",
+            bind={"tracts": tracts},
+            limit=None,
+            explain=False,
+        )
+        for tract in sorted({ref.dataId["tract"] for ref in refs}):
+            existing.setdefault(tract, []).append(member)
+    return existing
+
+
 def main():
     logging.basicConfig(level=logging.INFO, stream=sys.stdout)
     parser = _make_parser()
@@ -295,6 +348,9 @@ def main():
             max_release,
             max_release + 1,
         )
+        sys.exit(1)
+    if not check_collection(butler, args.chain, CollectionType.CHAINED):
+        _log.error("Collection %s does not exist.", args.chain)
         sys.exit(1)
 
     refs = butler.query_datasets(
@@ -359,6 +415,44 @@ def main():
     if not selected:
         _log.warning("No templates selected; nothing to tag.")
         return
+    existing = find_existing(
+        butler,
+        args.chain,
+        args.dataset_type,
+        args.skymap,
+        args.band,
+        {ref.dataId["tract"] for ref in selected},
+    )
+    if existing:
+        details = "\n".join(
+            f"    tract {tract}: {', '.join(collections)}" for tract, collections in sorted(existing.items())
+        )
+        report = (
+            f"{len(existing)} of the tracts to tag already have {args.dataset_type} templates in band "
+            f"{args.band} in {args.chain}:\n{details}\nTracts: {' '.join(map(str, sorted(existing)))}"
+        )
+        if not args.drop_conflicting_tracts:
+            _log.error(
+                "%s\nRemove these tracts from %s, or remove their templates from %s, and rerun; "
+                "or rerun with --drop-conflicting-tracts to leave them out. Nothing was written.",
+                report,
+                args.tracts,
+                args.chain,
+            )
+            sys.exit(1)
+        n_selected = len(selected)
+        selected = [ref for ref in selected if ref.dataId["tract"] not in existing]
+        _log.warning(
+            "%s\nLeaving out the %d datasets on these tracts; %d datasets remain.",
+            report,
+            n_selected - len(selected),
+            len(selected),
+        )
+        if not selected:
+            _log.warning("No templates left to tag.")
+            return
+    else:
+        _log.info("None of the tracts to tag have %s templates in %s.", args.dataset_type, args.chain)
     if args.dry_run:
         _log.info("Dry run: would tag %d datasets into %s.", len(selected), tagged_collection)
         return

@@ -109,7 +109,10 @@ template-building run; the TAGGED collection is named after it with
 `LSSTCam/runs/template/z/w_2026_48/DM-57356/release_01`. The band and
 dataset type must be given (the skymap defaults to `lsst_cells_v2`); the
 script stops if the band in the input collection name differs or the input
-holds templates in any other band.
+holds templates in any other band. It also lists every tract to be tagged
+that already has a template in that band in `LSSTCam/templates_prep`, with
+the collections that hold it, and then stops before writing anything; with
+`--drop-conflicting-tracts` it leaves those tracts out instead.
 
 ```bash
 python scripts/template_curation/tag_lsstcam_templates.py main LSSTCam/runs/template/z/w_2026_48/DM-57356 no_gap_z_tracts.csv --band z --dataset-type template_coadd --dry-run
