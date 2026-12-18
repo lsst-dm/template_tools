@@ -121,6 +121,19 @@ python scripts/template_curation/tag_lsstcam_templates.py main LSSTCam/runs/temp
 It does not change any chain; it prints the `butler collection-chain`
 command that prepends the new collection to `LSSTCam/templates_prep`.
 
+`scripts/template_curation/tag_lsstcam_template_patches.py` takes the same
+arguments and handles the tracts that `--drop-conflicting-tracts` leaves
+out: it tags only the accepted tracts that already have templates in
+`LSSTCam/templates_prep`, and on those only the patches the chain does not
+have yet. It logs, per tract, the patches with a template in the input, the
+patches kept and the patches dropped. The two scripts share release numbers,
+so give the second one an unused `--release-version`:
+
+```bash
+python scripts/template_curation/tag_lsstcam_templates.py main LSSTCam/runs/template/z/w_2026_48/DM-57356 no_gap_z_tracts.csv --band z --dataset-type template_coadd --drop-conflicting-tracts
+python scripts/template_curation/tag_lsstcam_template_patches.py main LSSTCam/runs/template/z/w_2026_48/DM-57356 no_gap_z_tracts.csv --band z --dataset-type template_coadd --release-version 2
+```
+
 ## Template coverage reports
 
 `scripts/template_curation/template_coverage_report.py` writes `template_coverage_report_<band>.csv`

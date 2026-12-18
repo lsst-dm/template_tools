@@ -298,9 +298,10 @@ def find_existing(butler, chain, dataset_type, skymap, band, tracts):
 
     Returns
     -------
-    existing : `dict` [`int`, `list` [`str`]]
-        The tracts with at least one template in the chain, each mapped to
-        the collections in the chain that hold them.
+    existing : `dict` [`int`, `dict` [`str`, `set` [`int`]]]
+        The tracts with at least one template in the chain. Each maps the
+        collections in the chain that hold templates on it, in chain order,
+        to the patches they hold.
     """
     existing = {}
     for member in butler.collections.query(chain, flatten_chains=True):
@@ -316,8 +317,9 @@ def find_existing(butler, chain, dataset_type, skymap, band, tracts):
             limit=None,
             explain=False,
         )
-        for tract in sorted({ref.dataId["tract"] for ref in refs}):
-            existing.setdefault(tract, []).append(member)
+        for ref in refs:
+            patches = existing.setdefault(ref.dataId["tract"], {}).setdefault(member, set())
+            patches.add(ref.dataId["patch"])
     return existing
 
 
