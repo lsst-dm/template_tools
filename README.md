@@ -139,12 +139,12 @@ python scripts/template_curation/tag_lsstcam_template_patches.py main LSSTCam/ru
 `scripts/template_curation/link_templates.py` implements the
 [RFC-1137](https://rubinobs.atlassian.net/browse/RFC-1137) storage plan,
 keeping template files on Weka rather than embargo storage: it hard-links
-`template_coadd` files from a `main` RUN or TAGGED collection into a curate folder
+`template_coadd` files from a `main` TAGGED collection into a curate folder
 and direct-ingests them into `embargo` under the same collection name.
 
 ```bash
-python scripts/template_curation/link_templates.py embargo LSSTCam/templates/DM-nnnnn/release_0n --dry-run
-python scripts/template_curation/link_templates.py embargo LSSTCam/templates/DM-nnnnn/release_0n
+python scripts/template_curation/link_templates.py embargo LSSTCam/runs/template/<collection-name>  --dry-run
+python scripts/template_curation/link_templates.py embargo LSSTCam/runs/template/<collection-name>
 ```
 
 See [docs/link_templates.md](docs/link_templates.md) for the full procedure.

@@ -126,14 +126,11 @@ def main():
         # realpath resolves the main->main_20210215 symlink and any /sdf/group
         # alias, giving the canonical source path the rewrite below expects.
         real_path = os.path.realpath(url.removeprefix("file://"))
-        # Map /sdf/data/rubin/repo/main_20210215/LSSTCam/templates/ -> /sdf/data/rubin/shared/templates/
-        shared_subpath = (
-            "shared/templates/"
-            if args.instrument == "LSSTCam"
-            else f"shared/templates/{args.instrument}/"
-        )
+        # Map /sdf/data/rubin/repo/main_20210215/LSSTCam/runs/template/
+        # --> /sdf/data/rubin/shared/templates/LSSTCam/
+        shared_subpath = f"shared/templates/{args.instrument}/"
         new_path = real_path.replace(
-            f"repo/main_20210215/{args.instrument}/templates/", shared_subpath, 1
+            f"repo/main_20210215/{args.instrument}/runs/template/", shared_subpath, 1
         )
         if new_path == real_path:
             logging.error(
