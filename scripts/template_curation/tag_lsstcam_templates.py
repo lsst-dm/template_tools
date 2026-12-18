@@ -63,10 +63,14 @@ from lsst.daf.butler.registry import MissingCollectionError
 _log = logging.getLogger("tag_lsstcam_templates")
 
 
-def _make_parser():
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+def add_arguments(parser):
+    """Add the arguments shared by the LSSTCam template tagging scripts.
+
+    Parameters
+    ----------
+    parser : `argparse.ArgumentParser`
+        The parser to add to.
+    """
     parser.add_argument("repo", help="An existing data repository, e.g. 'main'.")
     parser.add_argument(
         "input_collection",
@@ -95,14 +99,21 @@ def _make_parser():
         "printed command (default: %(default)s).",
     )
     parser.add_argument(
-        "--drop-conflicting-tracts",
-        action="store_true",
-        help="Leave out tracts that already have templates in the chain, instead of exiting.",
-    )
-    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Report which templates would be tagged without writing to the repository.",
+    )
+
+
+def _make_parser():
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    add_arguments(parser)
+    parser.add_argument(
+        "--drop-conflicting-tracts",
+        action="store_true",
+        help="Leave out tracts that already have templates in the chain, instead of exiting.",
     )
     return parser
 
@@ -310,10 +321,31 @@ def find_existing(butler, chain, dataset_type, skymap, band, tracts):
     return existing
 
 
-def main():
-    logging.basicConfig(level=logging.INFO, stream=sys.stdout)
-    parser = _make_parser()
-    args = parser.parse_args()
+def prepare(parser, args, log):
+    """Check the inputs and select the templates on the accepted tracts.
+
+    Parameters
+    ----------
+    parser : `argparse.ArgumentParser`
+        The parser, to report argument errors.
+    args : `argparse.Namespace`
+        The parsed arguments from `add_arguments`.
+    log : `logging.Logger`
+        The logger to report to.
+
+    Returns
+    -------
+    butler : `lsst.daf.butler.Butler`
+        The butler, writeable unless this is a dry run.
+    tagged_collection : `str`
+        The TAGGED collection to create.
+    selected : `list` [`lsst.daf.butler.DatasetRef`]
+        The templates on the accepted tracts, one per patch.
+
+    Notes
+    -----
+    Exits if an input is invalid or the TAGGED collection already exists.
+    """
     try:
         tagged_collection = get_tagged_name(args.input_collection, args.release_version)
     except ValueError as e:
@@ -323,10 +355,10 @@ def main():
         tracts = read_tracts(args.tracts)
     except (OSError, ValueError) as e:
         parser.error(str(e))
-    _log.info("Read %d accepted tracts from %s.", len(tracts), args.tracts)
+    log.info("Read %d accepted tracts from %s.", len(tracts), args.tracts)
     name_band = band_from_collection(args.input_collection)
     if name_band is None:
-        _log.warning(
+        log.warning(
             "Input collection %s is not of the form LSSTCam/runs/template/<band>/...; "
             "checking the band of its datasets only.",
             args.input_collection,
@@ -336,11 +368,11 @@ def main():
 
     butler = Butler(args.repo, writeable=not args.dry_run)
     if not check_collection(butler, args.input_collection, CollectionType.CHAINED):
-        _log.error("Collection %s does not exist.", args.input_collection)
+        log.error("Collection %s does not exist.", args.input_collection)
         sys.exit(1)
     if check_collection(butler, tagged_collection):
         max_release = get_max_release(butler, args.input_collection)
-        _log.error(
+        log.error(
             "Collection %s already exists; the highest release of %s is release_%02d. "
             "Rerun with --release-version %d. Aborting.",
             tagged_collection,
@@ -350,7 +382,7 @@ def main():
         )
         sys.exit(1)
     if not check_collection(butler, args.chain, CollectionType.CHAINED):
-        _log.error("Collection %s does not exist.", args.chain)
+        log.error("Collection %s does not exist.", args.chain)
         sys.exit(1)
 
     refs = butler.query_datasets(
@@ -361,18 +393,18 @@ def main():
         explain=False,
     )
     if not refs:
-        _log.error(
+        log.error(
             "No %s datasets with skymap %s in %s.", args.dataset_type, args.skymap, args.input_collection
         )
         sys.exit(1)
     try:
         selected, missing, rejected = select_templates(refs, args.band, tracts)
     except ValueError as e:
-        _log.error("%s datasets in %s: %s. Aborting.", args.dataset_type, args.input_collection, e)
+        log.error("%s datasets in %s: %s. Aborting.", args.dataset_type, args.input_collection, e)
         sys.exit(1)
 
     n_tracts = len(tracts) - len(missing)
-    _log.info(
+    log.info(
         "Found %d %s datasets in band %s on %d tracts in %s.",
         len(refs),
         args.dataset_type,
@@ -381,19 +413,19 @@ def main():
         args.input_collection,
     )
     if rejected:
-        _log.info(
+        log.info(
             "Leaving out %d tracts not accepted: %s.", len(rejected), " ".join(map(str, sorted(rejected)))
         )
     if missing:
-        _log.warning(
+        log.warning(
             "%d accepted tracts have no templates in %s: %s.",
             len(missing),
             args.input_collection,
             " ".join(map(str, sorted(missing))),
         )
-    _log.info("Selected %d of %d datasets, on %d tracts.", len(selected), len(refs), n_tracts)
+    log.info("Selected %d of %d datasets, on %d tracts.", len(selected), len(refs), n_tracts)
     for run, count in sorted(Counter(ref.run for ref in selected).items()):
-        _log.info("  %d from %s", count, run)
+        log.info("  %d from %s", count, run)
     all_refs = butler.query_datasets(
         args.dataset_type,
         collections=args.input_collection,
@@ -406,11 +438,53 @@ def main():
     )
     n_shadowed = len(all_refs) - len(selected)
     if n_shadowed:
-        _log.info(
+        log.info(
             "Not tagging %d templates on the accepted tracts that are hidden by a template for the "
             "same patch in a collection earlier in the chain.",
             n_shadowed,
         )
+    return butler, tagged_collection, selected
+
+
+def tag_templates(butler, args, tagged_collection, selected, log):
+    """Tag templates into a new TAGGED collection.
+
+    Parameters
+    ----------
+    butler : `lsst.daf.butler.Butler`
+        The butler to write to.
+    args : `argparse.Namespace`
+        The parsed arguments from `add_arguments`.
+    tagged_collection : `str`
+        The TAGGED collection to create.
+    selected : `list` [`lsst.daf.butler.DatasetRef`]
+        The templates to tag.
+    log : `logging.Logger`
+        The logger to report to.
+    """
+    if args.dry_run:
+        log.info("Dry run: would tag %d datasets into %s.", len(selected), tagged_collection)
+        return
+
+    # One transaction, so a failure leaves no partial collection to block a
+    # rerun.
+    with butler.transaction():
+        butler.collections.register(tagged_collection, type=CollectionType.TAGGED)
+        butler.registry.associate(tagged_collection, selected)
+    log.info("Tagged %d datasets into %s.", len(selected), tagged_collection)
+    log.info(
+        "To deploy them, run:\n    butler collection-chain %s --mode prepend %s %s",
+        args.repo,
+        args.chain,
+        tagged_collection,
+    )
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, stream=sys.stdout)
+    parser = _make_parser()
+    args = parser.parse_args()
+    butler, tagged_collection, selected = prepare(parser, args, _log)
 
     if not selected:
         _log.warning("No templates selected; nothing to tag.")
@@ -453,22 +527,7 @@ def main():
             return
     else:
         _log.info("None of the tracts to tag have %s templates in %s.", args.dataset_type, args.chain)
-    if args.dry_run:
-        _log.info("Dry run: would tag %d datasets into %s.", len(selected), tagged_collection)
-        return
-
-    # One transaction, so a failure leaves no partial collection to block a
-    # rerun.
-    with butler.transaction():
-        butler.collections.register(tagged_collection, type=CollectionType.TAGGED)
-        butler.registry.associate(tagged_collection, selected)
-    _log.info("Tagged %d datasets into %s.", len(selected), tagged_collection)
-    _log.info(
-        "To deploy them, run:\n    butler collection-chain %s --mode prepend %s %s",
-        args.repo,
-        args.chain,
-        tagged_collection,
-    )
+    tag_templates(butler, args, tagged_collection, selected, _log)
 
 
 if __name__ == "__main__":
