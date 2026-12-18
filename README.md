@@ -134,6 +134,21 @@ python scripts/template_curation/tag_lsstcam_templates.py main LSSTCam/runs/temp
 python scripts/template_curation/tag_lsstcam_template_patches.py main LSSTCam/runs/template/z/w_2026_48/DM-57356 no_gap_z_tracts.csv --band z --dataset-type template_coadd --release-version 2
 ```
 
+## Link templates into embargo
+
+`scripts/template_curation/link_templates.py` implements the
+[RFC-1137](https://rubinobs.atlassian.net/browse/RFC-1137) storage plan,
+keeping template files on Weka rather than embargo storage: it hard-links
+`template_coadd` files from a `main` TAGGED collection into a curate folder
+and direct-ingests them into `embargo` under the same collection name.
+
+```bash
+python scripts/template_curation/link_templates.py embargo LSSTCam/runs/template/<collection-name>  --dry-run
+python scripts/template_curation/link_templates.py embargo LSSTCam/runs/template/<collection-name>
+```
+
+See [docs/link_templates.md](docs/link_templates.md) for the full procedure.
+
 ## Template coverage reports
 
 `scripts/template_curation/template_coverage_report.py` writes `template_coverage_report_<band>.csv`
